@@ -1,7 +1,7 @@
 import SwiftUI
 import DialKit
 
-private struct ArcBand: Shape {
+struct ArcBand: Shape {
     let fraction: Double
     func path(in rect: CGRect) -> Path {
         let middle = CGPoint(x: rect.midX, y: rect.midY)
