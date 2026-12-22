@@ -5,8 +5,8 @@
     <key>CFBundleDisplayName</key><string>FormaDial</string>
     <key>CFBundleExecutable</key><string>FormaDial</string>
     <key>CFBundleIdentifier</key><string>io.github.meta1rus.FormaDial</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
     <key>CFBundleLocalizations</key><array><string>ru</string></array>
     <key>CFBundlePackageType</key><string>APPL</string>

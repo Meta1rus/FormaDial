@@ -1,6 +1,6 @@
 import Foundation
 
-/// Tracks just the current press. Nothing before activation consumes a Finder event.
+/// Tracks the current pointer gesture independently of the Finder event delivery policy.
 public struct Hold: Sendable {
     public private(set) var origin: CGPoint?
     public private(set) var active = false
@@ -61,5 +61,31 @@ public enum Radial {
         let radius = hypot(dx, dy)
         guard count > 0, size > 0, radius >= size * 0.245, radius <= size * 0.50 else { return nil }
         return Wheel.index(turns: Wheel.angle(x: dx, y: dy), startingAt: 0, count: count)
+    }
+}
+
+/// Keep at most one original down event until a thumbnail click is disambiguated.
+/// A short click or early drag gets its original event first, exactly once.
+/// A completed long press stays entirely inside the picker.
+public struct DeferredPress<Event> {
+    private var original: Event?
+    public private(set) var claimed = false
+
+    public init() {}
+    public var pending: Bool { original != nil }
+
+    public mutating func begin(_ event: Event?) {
+        original = event
+        claimed = false
+    }
+
+    public mutating func claim() {
+        claimed = original != nil
+        original = nil
+    }
+
+    public mutating func take() -> Event? {
+        defer { original = nil }
+        return original
     }
 }

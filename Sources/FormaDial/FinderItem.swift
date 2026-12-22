@@ -57,16 +57,51 @@ enum FinderItem {
         return selected.isEmpty ? nil : selected
     }
 
+    private static func hit(at point: CGPoint, pid: pid_t, timeout: Float) -> AXUIElement? {
+        let finder = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(finder, timeout)
+        var object: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(finder, Float(point.x), Float(point.y), &object) == .success,
+              let object else { return nil }
+        var actual: pid_t = -1
+        guard AXUIElementGetPid(object, &actual) == .success, actual == pid else { return nil }
+        return object
+    }
+
+    /// Keep thumbnail presses away from Finder's inline player until a click is
+    /// confirmed. Also preserve existing selections that Finder may collapse.
+    /// No directory enumeration or file I/O runs in the mouse callback.
+    static func deferPress(at point: CGPoint, finderPID: pid_t) -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(38))
+        guard var element = hit(at: point, pid: finderPID, timeout: 0.02) else { return false }
+        for _ in 0..<4 {
+            guard ContinuousClock.now < deadline else { break }
+            AXUIElementSetMessagingTimeout(element, 0.012)
+            let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+            if containers.contains(role) || role == kAXWindowRole || role == kAXToolbarRole { break }
+            // The thumbnail can expose only an image, with the file URL on its sibling.
+            if role == kAXImageRole || role == kAXCellRole { return true }
+            if role == kAXButtonRole {
+                let name = (attribute(element, kAXDescriptionAttribute) as? String ?? "").lowercased()
+                if name.contains("воспроиз") || name.contains("play") { return true }
+            }
+            if let file = link(element), let family = Formats.family(file.pathExtension) {
+                if family == .video || family == .audio { return true }
+                if attribute(element, kAXSelectedAttribute) as? Bool == true { return true }
+            }
+            if role == kAXRowRole {
+                return attribute(element, kAXSelectedAttribute) as? Bool == true
+            }
+            guard let next = parent(element) else { break }
+            element = next
+        }
+        return false
+    }
+
     /// The hit item must belong to this selection, in this window or on this desktop.
     /// No clipboard, global Finder selection or file-name guessing is involved.
     static func at(_ point: CGPoint, finderPID: pid_t) throws -> [URL]? {
-        let finder = AXUIElementCreateApplication(finderPID)
-        AXUIElementSetMessagingTimeout(finder, 0.15)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(finder, Float(point.x), Float(point.y), &hit) == .success,
-              var element = hit else { return nil }
-        var pid: pid_t = -1
-        guard AXUIElementGetPid(element, &pid) == .success, pid == finderPID else { return nil }
+        guard var element = hit(at: point, pid: finderPID, timeout: 0.15) else { return nil }
         var anchor: URL?
         var host: AXUIElement?
         for _ in 0..<14 {

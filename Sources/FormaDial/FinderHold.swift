@@ -2,11 +2,11 @@ import ApplicationServices
 import AppKit
 import DialKit
 
-/// The tap is attached only to the main run loop. It never requests keyboard events.
-private let mouseCallback: CGEventTapCallBack = { _, type, event, context in
+/// Only Finder receives this process-specific filter. No keyboard events are requested.
+private let mouseCallback: CGEventTapCallBack = { proxy, type, event, context in
     guard let context else { return Unmanaged.passUnretained(event) }
     let controller = Unmanaged<FinderHold>.fromOpaque(context).takeUnretainedValue()
-    let consume = MainActor.assumeIsolated { controller.receive(type, event: event) }
+    let consume = MainActor.assumeIsolated { controller.receive(type, event: event, proxy: proxy) }
     return consume ? nil : Unmanaged.passUnretained(event)
 }
 
@@ -15,7 +15,10 @@ final class FinderHold {
     private let picker: QuickPanel
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var finderPID: pid_t = -1
+    private var needsPIDCheck = false
     private var hold = Hold()
+    private var press = DeferredPress<CGEvent>()
     private var timeout: Task<Void, Never>?
     private let formats = Formats()
     var enabled = true
@@ -27,20 +30,27 @@ final class FinderHold {
     init(_ picker: QuickPanel) { self.picker = picker }
 
     func refresh() {
-        guard enabled, AXIsProcessTrusted() else {
+        guard enabled, AXIsProcessTrusted(),
+              let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
             if tap != nil { stop() }
             return
         }
-        if running { return }
+        let pid = finder.processIdentifier
+        if running && pid == finderPID { return }
         stop()
         let mouse: [CGEventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown]
         let mask = mouse.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                          eventsOfInterest: mask, callback: mouseCallback,
-                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let targeted = CGEvent.tapCreateForPid(pid: pid, place: .headInsertEventTap, options: .defaultTap,
+                                               eventsOfInterest: mask, callback: mouseCallback, userInfo: context)
+        needsPIDCheck = targeted == nil
+        guard let tap = targeted ?? CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .headInsertEventTap,
+                                                       options: .defaultTap, eventsOfInterest: mask,
+                                                       callback: mouseCallback, userInfo: context) else { return }
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        finderPID = pid
         self.tap = tap
         self.source = source
     }
@@ -51,11 +61,13 @@ final class FinderHold {
         if let tap { CFMachPortInvalidate(tap) }
         source = nil
         tap = nil
+        finderPID = -1
     }
 
     private func abort() {
         if hold.active { picker.dismiss() }
         hold.reset()
+        press.begin(nil)
         timeout?.cancel()
         timeout = nil
     }
@@ -64,7 +76,12 @@ final class FinderHold {
         CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - point.y)
     }
 
-    fileprivate func receive(_ type: CGEventType, event: CGEvent) -> Bool {
+    fileprivate func receive(_ type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) -> Bool {
+        if needsPIDCheck, type != .tapDisabledByTimeout, type != .tapDisabledByUserInput,
+           event.getIntegerValueField(.eventTargetUnixProcessID) != Int64(finderPID) {
+            if type == .leftMouseDown || type == .leftMouseUp { abort() }
+            return false
+        }
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             abort()
@@ -72,28 +89,40 @@ final class FinderHold {
         case .leftMouseDown:
             abort()
             let flags: CGEventFlags = [.maskCommand, .maskControl, .maskShift, .maskAlternate]
-            guard event.flags.intersection(flags).isEmpty,
-                  event.getIntegerValueField(.mouseEventClickState) <= 1 else { return false }
-            let location = event.location
-            let ticket = hold.begin(at: location)
-            timeout = Task { [weak self, delay] in
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                await self?.resolve(at: location, ticket: ticket)
+            guard event.flags.intersection(flags).isEmpty else { return false }
+            let point = event.location
+            let deadline = ContinuousClock.now.advanced(by: .seconds(delay))
+            let deferDown = FinderItem.deferPress(at: point, finderPID: finderPID)
+            guard deferDown || event.getIntegerValueField(.mouseEventClickState) <= 1 else { return false }
+            press.begin(deferDown ? event.copy() : nil)
+            let ticket = hold.begin(at: point)
+            timeout = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                await self?.resolve(at: point, ticket: ticket)
             }
+            return press.pending
         case .leftMouseDragged:
             if hold.drag(to: event.location) {
                 picker.track(at: cocoa(event.location))
                 return true
             }
-            if hold.origin == nil { timeout?.cancel() }
+            if hold.origin == nil {
+                timeout?.cancel()
+                press.take()?.tapPostEvent(proxy)
+            }
+            return press.pending || press.claimed
         case .leftMouseUp:
+            let consume = press.claimed
+            // Send a deferred plain press before its release, never after a picker gesture.
+            press.take()?.tapPostEvent(proxy)
             if hold.active {
                 let point = cocoa(event.location)
                 let moved = hold.travelled
                 hold.reset()
-                // Deliver the matching mouse-up to Finder before enabling click mode.
+                press.begin(nil)
                 DispatchQueue.main.async { [weak self] in self?.picker.release(at: point, moved: moved) }
             } else { abort() }
+            return consume
         case .rightMouseDown, .otherMouseDown: abort()
         default: break
         }
@@ -101,12 +130,9 @@ final class FinderHold {
     }
 
     private func resolve(at point: CGPoint, ticket: Int) async {
-        guard hold.waiting(for: ticket), CGEventSource.buttonState(.combinedSessionState, button: .left),
-              let finder = NSWorkspace.shared.frontmostApplication, finder.bundleIdentifier == "com.apple.finder"
-        else { return }
-        let pid = finder.processIdentifier
-        let formats = formats
-        let result = await Task.detached(priority: .userInitiated) { () throws -> QuickSelection? in
+        guard hold.waiting(for: ticket) else { return }
+        let pid = finderPID, formats = formats
+        let lookup = Task.detached(priority: .userInitiated) { () throws -> QuickSelection? in
             guard let files = try FinderItem.at(point, finderPID: pid), let first = files.first else { return nil }
             if files.count == 1 && Formats.family(first.pathExtension) == nil { return nil }
             for file in files {
@@ -118,15 +144,18 @@ final class FinderHold {
                 }
             }
             return try QuickSelection(files, formats: formats)
-        }.result
-        guard !Task.isCancelled, hold.waiting(for: ticket),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              CGEventSource.buttonState(.combinedSessionState, button: .left) else { return }
+        }
+        let result = await withTaskCancellationHandler(operation: { await lookup.result }, onCancel: { lookup.cancel() })
+        guard !Task.isCancelled, hold.waiting(for: ticket), finderPID == pid else { return }
         do {
             guard let selection = try result.get(), hold.activate(ticket) else { return }
+            press.claim()
             picker.show(selection, at: cocoa(point), held: true) { [weak self] items, format in
                 self?.chosen?(items, format)
             }
-        } catch { failed?(error.localizedDescription) }
+        } catch {
+            press.claim()
+            failed?(error.localizedDescription)
+        }
     }
 }

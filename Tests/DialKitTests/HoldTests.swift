@@ -49,3 +49,29 @@ struct HoldTests {
         }
     }
 }
+
+struct DeferredPressTests {
+    @Test func thumbnailClickOnlyPassesThroughOnce() {
+        var media = DeferredPress<Int>()
+        media.begin(14)
+        #expect(media.pending)
+        let forwarded = media.take()
+        let second = media.take()
+        #expect(forwarded == 14)
+        #expect(second == nil)
+        #expect(!media.claimed)
+    }
+
+    @Test func holdSwallowsBothEndsAndResets() {
+        var press = DeferredPress<Int>()
+        press.begin(17)
+        press.claim()
+        let event = press.take()
+        #expect(event == nil)
+        #expect(press.claimed)
+        press.begin(nil)
+        #expect(!press.pending)
+        press.claim()
+        #expect(!press.claimed)
+    }
+}
