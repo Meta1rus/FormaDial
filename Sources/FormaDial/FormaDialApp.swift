@@ -29,9 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        defaults.register(defaults: ["holdSeconds": 0.6, "holdEnabled": true])
+        defaults.register(defaults: ["holdEnabled": true])
         hold.enabled = defaults.bool(forKey: "holdEnabled")
-        hold.delay = defaults.double(forKey: "holdSeconds")
+        let settings = DialPreferences(defaults: defaults)
+        hold.delay = settings.delay
+        picker.transparency = settings.transparency
+        hold.failed = { [weak self] message in self?.quick.failure(message) }
         hold.chosen = { [weak self] url, ext in self?.quick.submit(url, ext) }
         quick.requestLicense = { [weak self] in self?.showLicense() }
         NSApp.servicesProvider = self
@@ -92,8 +95,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(.separator())
-        menu.addItem(command("Выбрать файл для круга…", #selector(selectFile)))
-        if quick.last != nil { menu.addItem(command("Показать последний результат", #selector(reveal))) }
+        menu.addItem(command("Выбрать файлы для круга…", #selector(selectFile)))
+        if !quick.last.isEmpty {
+            let name = quick.last.count > 1 ? "Показать последние результаты" : "Показать последний результат"
+            menu.addItem(command(name, #selector(reveal)))
+        }
         if quick.running { menu.addItem(command("Отменить конвертацию", #selector(cancel))) }
         menu.addItem(command("Пакетная обработка…", #selector(showBatch)))
         menu.addItem(command("Поддерживаемые форматы…", #selector(showGuide)))
@@ -214,12 +220,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showGuide() { showBatch(); model.panel = .guide }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func reveal() {
-        if let result = quick.last { NSWorkspace.shared.activateFileViewerSelecting([result]) }
+        if !quick.last.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(quick.last) }
     }
 
     @objc private func selectFile() {
         NSApp.activate(ignoringOtherApps: true)
         let open = NSOpenPanel()
+        open.allowsMultipleSelection = true
         open.prompt = "Показать круг"
         if open.runModal() == .OK { receive(open.urls) }
     }
@@ -228,18 +235,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !urls.isEmpty else { return }
         launchedWithFile = true
         hideSetup()
-        if urls.count == 1, let file = urls.first, !file.hasDirectoryPath, file.pathExtension.lowercased() != "fdlicense" {
-            let options = model.formats.targets(for: file.pathExtension)
-            guard !options.isEmpty else {
-                quick.show("Этот файл не поддерживается", model.formats.reason(for: file.pathExtension), error: true)
-                return
-            }
-            picker.show(file, choices: options, at: NSEvent.mouseLocation, held: false) { [weak self] url, target in
-                self?.quick.submit(url, target)
-            }
-        } else {
+        if urls.contains(where: { $0.hasDirectoryPath || $0.pathExtension.lowercased() == "fdlicense" }) {
             showBatch()
             model.add(urls)
+            return
+        }
+        do {
+            let selection = try QuickSelection(urls, formats: model.formats)
+            picker.show(selection, at: NSEvent.mouseLocation, held: false) { [weak self] items, target in
+                self?.quick.submit(items, target)
+            }
+        } catch {
+            if urls.count > 1 {
+                quick.show("Нет общего формата", error.localizedDescription, error: true, action: "Пакетно") { [weak self] in
+                    self?.quick.close()
+                    self?.showBatch()
+                    self?.model.add(urls)
+                }
+            } else { quick.failure(error.localizedDescription) }
         }
     }
 

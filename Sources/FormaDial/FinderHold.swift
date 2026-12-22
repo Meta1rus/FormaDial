@@ -19,8 +19,9 @@ final class FinderHold {
     private var timeout: Task<Void, Never>?
     private let formats = Formats()
     var enabled = true
-    var delay = 0.6
-    var chosen: ((URL, String) -> Void)?
+    var delay = DialPreferences.defaultDelay
+    var chosen: ((QuickSelection, String) -> Void)?
+    var failed: ((String) -> Void)?
     var running: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
 
     init(_ picker: QuickPanel) { self.picker = picker }
@@ -104,19 +105,28 @@ final class FinderHold {
               let finder = NSWorkspace.shared.frontmostApplication, finder.bundleIdentifier == "com.apple.finder"
         else { return }
         let pid = finder.processIdentifier
-        let file = await Task.detached(priority: .userInitiated) { () -> URL? in
-            guard let url = FinderItem.at(point, finderPID: pid),
-                  Formats.family(url.pathExtension) != nil,
-                  let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                  info.isRegularFile == true, info.isSymbolicLink != true else { return nil }
-            return url
-        }.value
-        guard let file, !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        let formats = formats
+        let result = await Task.detached(priority: .userInitiated) { () throws -> QuickSelection? in
+            guard let files = try FinderItem.at(point, finderPID: pid), let first = files.first else { return nil }
+            if files.count == 1 && Formats.family(first.pathExtension) == nil { return nil }
+            for file in files {
+                try Task.checkCancellation()
+                let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true else {
+                    if files.count == 1 { return nil }
+                    throw ConversionError("Уберите папки и ссылки из выделения и повторите удержание.")
+                }
+            }
+            return try QuickSelection(files, formats: formats)
+        }.result
+        guard !Task.isCancelled, hold.waiting(for: ticket),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               CGEventSource.buttonState(.combinedSessionState, button: .left) else { return }
-        let options = formats.targets(for: file.pathExtension)
-        guard !options.isEmpty, hold.activate(ticket) else { return }
-        picker.show(file, choices: options, at: cocoa(point), held: true) { [weak self] url, format in
-            self?.chosen?(url, format)
-        }
+        do {
+            guard let selection = try result.get(), hold.activate(ticket) else { return }
+            picker.show(selection, at: cocoa(point), held: true) { [weak self] items, format in
+                self?.chosen?(items, format)
+            }
+        } catch { failed?(error.localizedDescription) }
     }
 }

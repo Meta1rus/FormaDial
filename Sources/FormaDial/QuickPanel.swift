@@ -4,66 +4,82 @@ import SwiftUI
 
 @MainActor
 final class HaloModel: ObservableObject {
-    let source: URL
+    let selection: QuickSelection
     let formats: [String]
     @Published var hover: Int?
     @Published var held: Bool
 
-    init(_ url: URL, formats: [String], held: Bool) {
-        source = url
-        self.formats = formats
+    init(_ selection: QuickSelection, held: Bool) {
+        self.selection = selection
+        self.formats = selection.choices
         self.held = held
     }
 
     var destination: String? { hover.map { formats[$0] } }
+    var caption: String {
+        if selection.files.count == 1 { return selection.files[0].lastPathComponent }
+        return "Выделено файлов · \(selection.files.count)"
+    }
 }
 
-private struct QuickWheel: View {
+struct QuickWheel: View {
     @ObservedObject var model: HaloModel
     let diameter: CGFloat
+    let transparency: Int
     var choose: (String?) -> Void
+
+    private var opacity: Double { 1 - Double(transparency) / 100 }
 
     var body: some View {
         let step = 360 / Double(model.formats.count)
         ZStack {
-            Circle().fill(Color(hex: 0x17192D))
-                .overlay(Circle().strokeBorder(.white.opacity(0.30), lineWidth: 1.5))
+            // Tint only the material. Text stays opaque over light and dark Finder windows.
+            Circle().fill(Color(hex: 0x14162D).opacity(0.13))
+                .overlay(Circle().strokeBorder(.white.opacity(0.50), lineWidth: 1.5))
             ForEach(model.formats.indices, id: \.self) { i in
                 let selected = model.hover == i
                 let degrees = step * Double(i)
                 ArcBand(fraction: 1 / Double(model.formats.count))
-                    .fill(selected ? Color.sea : Color(hex: 0x363A58))
+                    .fill(selected ? Color.sea.opacity(0.91) : Color(hex: 0x1C2445).opacity(opacity))
+                    .overlay(ArcBand(fraction: 1 / Double(model.formats.count)).stroke(.white.opacity(0.23)))
                     .rotationEffect(.degrees(degrees))
                     .animation(.easeOut(duration: 0.075), value: selected)
                 Text(model.formats[i].uppercased())
                     .font(.system(size: 14.5, weight: .bold, design: .rounded))
                     .foregroundStyle(selected ? Color.deep : .white)
+                    .shadow(color: selected ? .clear : .black.opacity(0.65), radius: 2, y: 1)
                     .rotationEffect(.degrees(-degrees))
                     .offset(y: -diameter * 0.392)
                     .rotationEffect(.degrees(degrees))
             }
-            Circle().fill(LinearGradient(colors: [Color(hex: 0x292E4E), Color.deep],
-                                           startPoint: .top, endPoint: .bottom))
+            Circle().fill(LinearGradient(colors: [Color(hex: 0x202841), Color(hex: 0x0C1126)],
+                                           startPoint: .top, endPoint: .bottom).opacity(min(0.95, opacity + 0.1)))
                 .frame(width: diameter * 0.579, height: diameter * 0.579)
-                .overlay(Circle().stroke(.white.opacity(0.15)))
+                .overlay(Circle().stroke(.white.opacity(0.28)))
             VStack(spacing: 7) {
-                Text(model.source.lastPathComponent)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.dusk).lineLimit(1).truncationMode(.middle)
+                Text(model.caption)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.87).truncationMode(.middle)
                 if let format = model.destination {
                     Text(format.uppercased()).font(.system(size: 33, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.sea)
-                    Text(model.held ? "Отпустите кнопку" : "Нажмите для выбора")
-                        .foregroundStyle(.white).font(.system(size: 12))
+                    let skipped = model.selection.alreadyIn(format)
+                    if skipped > 0 {
+                        Text("Уже \(format.uppercased()) · \(skipped)")
+                            .foregroundStyle(.white).font(.system(size: 12))
+                    } else {
+                        Text(model.held ? "Отпустите кнопку" : "Нажмите для выбора")
+                            .foregroundStyle(.white).font(.system(size: 12))
+                    }
                 } else {
                     Image(systemName: model.held ? "arrow.up.right" : "xmark")
                         .font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.sea)
                     Text(model.held ? "Ведите к формату" : "Выберите формат")
                         .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                     Text(model.held ? "или отпустите" : "В центре — отмена")
-                        .font(.system(size: 11)).foregroundStyle(Color.dusk)
+                        .font(.system(size: 11)).foregroundStyle(.white)
                 }
-            }.frame(width: diameter * 0.435)
+            }.frame(width: diameter * 0.455).shadow(color: .black.opacity(0.55), radius: 2, y: 1)
         }
         .frame(width: diameter, height: diameter)
         .contentShape(Rectangle())
@@ -108,23 +124,23 @@ final class QuickPanel {
     private var model: HaloModel?
     private var outsideMonitor: Any?
     private var expiry: Task<Void, Never>?
-    private var finish: ((URL, String) -> Void)?
+    var transparency = DialPreferences.defaultTransparency
+    private var finish: ((QuickSelection, String) -> Void)?
 
     static func visibleFrame(at point: CGPoint) -> CGRect {
         (NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main)?.visibleFrame ??
             CGRect(x: point.x - 200, y: point.y - 200, width: 400, height: 400)
     }
 
-    func show(_ file: URL, choices: [String], at point: CGPoint, held: Bool,
-              finish: @escaping (URL, String) -> Void) {
+    func show(_ selection: QuickSelection, at point: CGPoint, held: Bool,
+              finish: @escaping (QuickSelection, String) -> Void) {
         dismiss()
-        guard !choices.isEmpty else { return }
         let area = Self.visibleFrame(at: point).insetBy(dx: 6, dy: 6)
         let frame = Radial.frame(around: point, visible: area)
         let panel = FloatingPanel(frame: frame)
         panel.ignoresMouseEvents = held
-        let model = HaloModel(file, formats: choices, held: held)
-        let view = QuickWheel(model: model, diameter: frame.width) { [weak self] format in
+        let model = HaloModel(selection, held: held)
+        let view = QuickWheel(model: model, diameter: frame.width, transparency: transparency) { [weak self] format in
             self?.resolve(format)
         }
         panel.contentView = NSHostingView(rootView: view)
@@ -167,7 +183,7 @@ final class QuickPanel {
     }
 
     private func resolve(_ format: String?) {
-        let action = finish, source = model?.source
+        let action = finish, source = model?.selection
         dismiss()
         if let source, let format { action?(source, format) }
     }
