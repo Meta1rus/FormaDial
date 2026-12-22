@@ -1,4 +1,5 @@
 import SwiftUI
+import DialKit
 
 struct SetupView: View {
     let grant: () -> Void
@@ -16,9 +17,9 @@ struct SetupView: View {
                 Spacer()
             }
             VStack(alignment: .leading, spacing: 13) {
-                row("cursorarrow.click", "Зажмите файл на 0,6 секунды мышью или трекпадом.")
+                row("cursorarrow.click", "Удерживайте один из выделенных файлов \(DialPreferences(defaults: .standard).seconds) с.")
                 row("circle.dotted", "Проведите к нужному формату и отпустите кнопку.")
-                row("doc.on.doc", "Копия появится рядом с исходным файлом.")
+                row("doc.on.doc", "Копии появятся рядом с оригиналами.")
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.white, in: RoundedRectangle(cornerRadius: 16))
             Text("Для жеста включите FormaDial в разделе «Конфиденциальность и безопасность» → «Универсальный доступ». Помощник определяет файл под указателем в Finder. Нажатия клавиш он не запрашивает.")

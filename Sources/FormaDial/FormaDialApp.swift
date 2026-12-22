@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var batch: NSWindow?
     private var setup: NSWindow?
+    private var settingsWindow: NSWindow?
     private var timer: Timer?
     private var launchedWithFile = false
     private let defaults = UserDefaults.standard
@@ -80,17 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if hold.enabled && !hold.running {
             menu.addItem(command("Настроить универсальный доступ…", #selector(showSetup)))
         }
-        let timing = command("Время удержания", nil)
-        let choices = NSMenu()
-        for ms in [400, 600, 900, 1200] {
-            let option = command(String(format: "%.1f с", Double(ms) / 1000).replacingOccurrences(of: ".", with: ","),
-                                 #selector(changeDelay(_:)))
-            option.tag = ms
-            option.state = Int((hold.delay * 1000).rounded()) == ms ? .on : .off
-            choices.addItem(option)
-        }
-        timing.submenu = choices
-        menu.addItem(timing)
+        let settings = DialPreferences(defaults: defaults)
+        menu.addItem(command("Настройки круга…  ·  \(settings.seconds) с", #selector(editSettings)))
         let login = command("Запускать при входе", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -111,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func configureCommands() {
         let root = NSMenu()
         let main = NSMenu()
+        main.addItem(command("Настройки круга…", #selector(editSettings), key: ","))
         main.addItem(command("Выйти из FormaDial", #selector(quit), key: "q"))
         root.addItem(withTitle: "FormaDial", action: nil, keyEquivalent: "").submenu = main
         let files = NSMenu(title: "Файл")
@@ -140,9 +133,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if hold.enabled && !hold.running { showSetup() }
     }
 
-    @objc private func changeDelay(_ sender: NSMenuItem) {
-        hold.delay = Double(sender.tag) / 1000
-        defaults.set(hold.delay, forKey: "holdSeconds")
+    @objc private func editSettings() {
+        if let window = settingsWindow, window.isVisible { present(window); return }
+        let view = SettingsView(settings: DialPreferences(defaults: defaults)) { [weak self] value in
+            guard let self else { return }
+            if let value {
+                value.save(in: self.defaults)
+                self.hold.delay = value.delay
+                self.picker.transparency = value.transparency
+            }
+            self.settingsWindow?.close()
+        }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.styleMask = [.titled, .closable]
+        window.title = "Настройки круга"
+        window.isReleasedWhenClosed = false
+        window.center()
+        settingsWindow = window
+        present(window)
     }
 
     @objc private func toggleLogin() {

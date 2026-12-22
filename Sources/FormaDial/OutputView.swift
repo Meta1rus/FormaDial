@@ -47,6 +47,7 @@ struct OutputView: View {
                         .padding(.horizontal, 14).frame(height: 32)
                         .foregroundStyle(.white).background(.white.opacity(0.12), in: Capsule())
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .environment(\.colorScheme, .dark)
                         .help("Выбрать группу форматов до добавления файла")
                 }
             }
