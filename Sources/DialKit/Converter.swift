@@ -7,7 +7,14 @@ public struct Converter: Sendable {
         self.formats = formats
     }
 
-    public func run(_ job: Job, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
+    public func convert(_ job: Job, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
+        guard (try? License.read()) != nil else {
+            throw ConversionError("Установите действующую лицензию FormaDial.")
+        }
+        return try await run(job, progress: progress)
+    }
+
+    func run(_ job: Job, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         guard let family = Formats.family(job.input), formats.targets(for: job.input).contains(job.target) else {
             throw ConversionError("Это сочетание форматов недоступно.")
         }
