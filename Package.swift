@@ -7,6 +7,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "DialKit"),
+        .executableTarget(name: "FormaDial", dependencies: ["DialKit"]),
         .testTarget(name: "DialKitTests", dependencies: ["DialKit"])
     ]
 )
