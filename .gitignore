@@ -1,0 +1,13 @@
+.DS_Store
+.build/
+.swiftpm/
+dist/
+.owner/
+*.fdlicense
+*.key
+*.pem
+*.p12
+*.mobileprovision
+.env*
+*.xcuserstate
+xcuserdata/
